@@ -1,0 +1,19 @@
+{
+  "name": "UCL Study Log",
+  "short_name": "UCL Study",
+  "description": "Log UCL study sessions and review the month.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1B1030",
+  "theme_color": "#500778",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

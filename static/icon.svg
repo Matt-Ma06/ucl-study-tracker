@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="UCL Study Log">
+  <rect width="128" height="128" rx="28" fill="#500778"/>
+  <rect x="30" y="34" width="30" height="60" rx="4" fill="#F7F1E8"/>
+  <rect x="68" y="34" width="30" height="60" rx="4" fill="#F7F1E8"/>
+  <path d="M60 34h8v60h-8z" fill="#E4D3F2"/>
+  <circle cx="96" cy="92" r="16" fill="#1B1030"/>
+  <path d="M96 84v9l6 4" fill="none" stroke="#F7F1E8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

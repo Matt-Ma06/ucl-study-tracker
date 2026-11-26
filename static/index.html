@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#500778">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="UCL Study">
+  <title>UCL Study Log</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.3/dist/cdn.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    [x-cloak] { display: none !important; }
+    body {
+      font-family: Outfit, "Segoe UI", sans-serif;
+      background: #f4f0ea;
+      color: #1d1426;
+    }
+    .wordmark { font-family: Fraunces, Georgia, serif; }
+    .columns { display: grid; gap: 1rem; }
+    @media (min-width: 1024px) {
+      .columns { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: start; gap: 1.25rem; }
+    }
+    input, select, textarea { font: inherit; }
+    #study-map { height: 420px; width: 100%; background: #e7e2da; }
+    .map-wrap { position: relative; z-index: 0; isolation: isolate; }
+    .map-card { position: absolute; z-index: 500; left: 0.75rem; right: 0.75rem; bottom: 0.75rem; max-height: 46%; overflow: auto; }
+    .live-dot {
+      width: 0.65rem; height: 0.65rem; border-radius: 999px; background: #0f7a4a;
+      box-shadow: 0 0 0 0 rgba(15, 122, 74, 0.55); animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      70% { box-shadow: 0 0 0 8px rgba(15, 122, 74, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(15, 122, 74, 0); }
+    }
+  </style>
+</head>
+<body class="min-h-screen" x-data="studyApp()" x-cloak>
+  <header class="sticky top-0 z-40 border-b border-[#3a2158] bg-[#1b1030] text-white">
+    <div class="mx-auto flex w-[min(1120px,calc(100%-1.5rem))] flex-wrap items-center justify-between gap-3 py-3">
+      <div>
+        <p class="wordmark text-2xl leading-none">UCL Study</p>
+        <p class="mt-1 text-xs text-[#d9c7ea]">伦敦时间记账</p>
+      </div>
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <button type="button" class="min-h-11 rounded-xl border border-[#6d4b8a] px-3 text-sm font-semibold" @click="exportFile('/api/export/csv', 'study-sessions.csv')" :disabled="exporting">导出 CSV</button>
+        <button type="button" class="min-h-11 rounded-xl border border-[#6d4b8a] px-3 text-sm font-semibold" @click="exportFile('/api/export/json', 'study-backup.json')" :disabled="exporting">导出 JSON</button>
+        <button type="button" class="min-h-11 rounded-xl px-3 text-sm font-semibold text-[#f4e9fb] underline-offset-2 hover:underline" @click="boot()" :disabled="loading">刷新</button>
+        <button type="button" class="min-h-11 rounded-xl bg-[#500778] px-3 text-sm font-semibold" @click="logout()">退出/更换 PIN</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto grid w-[min(1120px,calc(100%-1.5rem))] gap-4 py-4 pb-16">
+    <p x-show="loading" class="text-sm text-[#6d6474]" role="status">正在加载…</p>
+    <p x-show="banner" x-text="banner" class="rounded-2xl border border-[#f0c3bd] bg-[#fff1ef] px-4 py-3 text-sm text-[#8a1c13]" role="alert"></p>
+
+    <section x-show="warningSessions().length" class="rounded-3xl border border-[#e6c56e] bg-[#fff6d8] p-4 text-[#6a4b05]">
+      <h2 class="text-lg font-semibold">未签退提醒</h2>
+      <p class="mt-1 text-sm" x-text="warningSummary()"></p>
+      <div class="mt-3 grid gap-3">
+        <template x-for="session in warningSessions()" :key="session.id">
+          <article class="rounded-2xl bg-white/80 p-3">
+            <p class="font-semibold" x-text="placeLine(session)"></p>
+            <p class="mt-1 text-sm" x-text="statusLabel(session.status) + ' · 开始于 ' + formatWhen(session.start_time)"></p>
+            <label class="mt-3 block text-sm font-semibold">
+              补签时间
+              <input class="mt-1 w-full min-h-11 rounded-xl border border-[#ead9a4] bg-white px-3 text-base font-medium text-[#1d1426]" type="datetime-local" x-model="checkoutTimes[session.id]">
+            </label>
+            <p class="mt-1 text-xs">留空则按现在签退。时间按伦敦当地时间解释。</p>
+            <div class="mt-3 grid grid-cols-3 gap-2">
+              <button type="button" class="min-h-11 rounded-xl bg-[#500778] px-2 text-sm font-semibold text-white" @click="checkout(session, checkoutTimes[session.id])" :disabled="busy">一键补签</button>
+              <button type="button" class="min-h-11 rounded-xl border border-[#e6c56e] bg-white px-2 text-sm font-semibold" @click="openEdit(session)">编辑</button>
+              <button type="button" class="min-h-11 rounded-xl border border-[#e6c56e] bg-white px-2 text-sm font-semibold" @click="askDelete(session)">删除</button>
+            </div>
+          </article>
+        </template>
+      </div>
+    </section>
+
+    <div class="columns">
+      <section class="grid gap-4">
+        <article class="rounded-3xl border border-[#e5ddd3] bg-[#fffcf8] p-4 sm:p-5">
+          <template x-if="currentSession()">
+            <div>
+              <div class="flex items-center gap-2">
+                <span :class="currentSession().status === 'ACTIVE' ? 'live-dot' : 'inline-block h-2.5 w-2.5 rounded-full bg-[#c2410c]'"></span>
+                <h2 class="text-lg font-semibold" x-text="currentSession().status === 'PAUSED' ? '自习已暂停' : '正在自习'"></h2>
+              </div>
+              <p class="mt-2 text-sm text-[#6d6474]" x-text="placeLine(currentSession())"></p>
+              <p class="mt-1 text-xs text-[#6d6474]" x-text="'开始于 ' + formatWhen(currentSession().start_time)"></p>
+              <p class="mt-3 text-5xl font-semibold tabular-nums tracking-tight" x-text="clockText()"></p>
+              <p x-show="currentSession().status === 'PAUSED'" class="mt-3 inline-flex rounded-full px-3 py-1 text-sm font-semibold" :class="elapsed(currentSession()).longPause ? 'bg-[#ffedd5] text-[#c2410c]' : 'bg-[#f3efe9] text-[#6d5b45]'" x-text="pauseText()"></p>
+              <p x-show="openSessions().length > 1" class="mt-3 text-sm text-[#8a5a12]" x-text="'另有 ' + (openSessions().length - 1) + ' 条未结束，可以在上方补签。'"></p>
+              <div class="mt-4 grid grid-cols-2 gap-2">
+                <button type="button" class="min-h-12 rounded-2xl border border-[#d9cfe0] bg-white font-semibold" @click="pauseOrResume()" :disabled="busy" x-text="currentSession().status === 'PAUSED' ? '继续' : '暂停'"></button>
+                <button type="button" class="min-h-12 rounded-2xl bg-[#500778] font-semibold text-white" @click="checkout(currentSession())" :disabled="busy">签退</button>
+              </div>
+            </div>
+          </template>
+          <template x-if="!currentSession()">
+            <div>
+              <h2 class="text-lg font-semibold">现在没有进行中的自习</h2>
+              <p class="mt-1 text-sm text-[#6d6474]">选一个最近坐过的位子，或在下面填写新的座位。</p>
+            </div>
+          </template>
+        </article>
+
+        <article class="rounded-3xl border border-[#e5ddd3] bg-[#fffcf8] p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-lg font-semibold">快速打卡</h2>
+            <button type="button" class="min-h-11 rounded-xl border border-[#d9cfe0] px-3 text-sm font-semibold" @click="manualOpen = true">手动补卡</button>
+          </div>
+          <div class="mt-3 flex gap-2 overflow-x-auto pb-1">
+            <template x-for="spot in spots" :key="spot.location_id + ':' + (spot.desk_number || '')">
+              <button type="button" class="min-h-11 shrink-0 rounded-full border border-[#d9cfe0] bg-white px-3 text-left text-sm" @click="quickCheckin(spot)" :disabled="busy">
+                <span class="font-semibold" x-text="spot.location_name"></span>
+                <span class="text-[#6d6474]" x-text="' · ' + spot.room + (spot.desk_number ? ' · ' + spot.desk_number : '')"></span>
+              </button>
+            </template>
+            <p x-show="!spots.length" class="text-sm text-[#6d6474]">打过卡之后，最近五个座位会出现在这里。</p>
+          </div>
+
+          <form class="mt-4 grid gap-3" @submit.prevent="submitCheckin()">
+            <label class="grid gap-1 text-sm font-semibold">
+              建筑
+              <input class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-3 text-base font-medium" list="checkin-buildings" x-model="checkin.buildingName" placeholder="选择或输入建筑" required>
+              <datalist id="checkin-buildings">
+                <template x-for="name in buildingNames()" :key="name">
+                  <option :value="name"></option>
+                </template>
+              </datalist>
+            </label>
+            <label class="grid gap-1 text-sm font-semibold">
+              自习室
+              <input class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-3 text-base font-medium" list="checkin-rooms" x-model="checkin.room" placeholder="留空则为 General Area">
+              <datalist id="checkin-rooms">
+                <template x-for="loc in roomsFor(checkin.buildingName)" :key="loc.id">
+                  <option :value="loc.room"></option>
+                </template>
+              </datalist>
+            </label>
+            <label class="grid gap-1 text-sm font-semibold">
+              桌号
+              <input class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-3 text-base font-medium" x-model="checkin.desk" placeholder="例如 B-12" maxlength="32" spellcheck="false">
+            </label>
+            <label class="grid gap-1 text-sm font-semibold">
+              <span x-text="postcodeHint(checkin)"></span>
+              <input class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-3 text-base font-medium" x-model="checkin.postcode" :placeholder="postcodePlaceholder(checkin)" maxlength="16" spellcheck="false" autocapitalize="characters">
+            </label>
+            <label class="grid gap-1 text-sm font-semibold">
+              备注（可选）
+              <input class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-3 text-base font-medium" x-model="checkin.note" maxlength="200">
+            </label>
+            <button type="submit" class="min-h-12 rounded-2xl bg-[#500778] font-semibold text-white" :disabled="busy">Check-in</button>
+          </form>
+        </article>
+      </section>
+
+      <section class="grid content-start gap-4">
+        <article class="rounded-3xl border border-[#e5ddd3] bg-[#fffcf8] p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="text-lg font-semibold">月度统计</h2>
+            <div class="flex items-center gap-2">
+              <button type="button" class="min-h-11 rounded-xl border border-[#d9cfe0] px-3 text-sm font-semibold" @click="shiftMonth(-1)" :disabled="monthLoading">上月</button>
+              <input class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-2 text-base" type="month" :value="monthValue()" @change="setMonth($event.target.value)">
+              <button type="button" class="min-h-11 rounded-xl border border-[#d9cfe0] px-3 text-sm font-semibold" @click="shiftMonth(1)" :disabled="monthLoading">下月</button>
+            </div>
+          </div>
+          <p class="mt-2 text-sm text-[#6d6474]" x-text="monthTitle() + ' · 只统计已签退的自习，总时长与当月记录的净学习时间一致。'"></p>
+
+          <div class="mt-4 grid grid-cols-2 gap-3" x-show="stats">
+            <div class="rounded-2xl bg-[#f7f1fb] p-3">
+              <p class="text-xs font-semibold text-[#6d6474]">本月总时长</p>
+              <p class="mt-1 text-3xl font-semibold tabular-nums" x-text="hoursNumber(stats?.summary?.total_seconds)"></p>
+              <p class="text-sm text-[#6d6474]" x-text="durationText(stats?.summary?.total_seconds) + ' · ' + (stats?.summary?.session_count || 0) + ' 次'"></p>
+              <p class="mt-2 inline-flex rounded-full px-2 py-1 text-xs font-semibold" :class="momClass()" x-text="momText()"></p>
+            </div>
+            <div class="rounded-2xl bg-[#f7f3ee] p-3">
+              <p class="text-xs font-semibold text-[#6d6474]">单次净时长</p>
+              <p class="mt-2 text-sm">平均 <span class="font-semibold" x-text="minutesText(stats?.summary?.mean_minutes)"></span></p>
+              <p class="mt-1 text-sm">中位数 <span class="font-semibold" x-text="minutesText(stats?.summary?.median_minutes)"></span></p>
+            </div>
+            <div class="col-span-2 rounded-2xl bg-[#f7f3ee] p-3">
+              <button type="button" class="flex w-full items-center justify-between gap-3 text-left" @click="newRoomsOpen = !newRoomsOpen">
+                <span>
+                  <span class="block text-xs font-semibold text-[#6d6474]">本月新点亮自习室</span>
+                  <span class="mt-1 block text-2xl font-semibold tabular-nums" x-text="(stats?.new_rooms || []).length"></span>
+                </span>
+                <span class="text-sm font-semibold text-[#500778]" x-text="newRoomsOpen ? '收起' : '查看'"></span>
+              </button>
+              <div x-show="newRoomsOpen" class="mt-3 flex flex-wrap gap-2">
+                <template x-for="room in (stats?.new_rooms || [])" :key="room.location_id">
+                  <span class="rounded-full bg-white px-3 py-1 text-sm" x-text="room.name + ' · ' + room.room + ' · ' + formatWhen(room.first_visit_time)"></span>
+                </template>
+                <p x-show="!(stats?.new_rooms || []).length" class="text-sm text-[#6d6474]">本月没有第一次去的自习室。</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-5" x-show="stats">
+            <h3 class="text-sm font-semibold">学习时段</h3>
+            <div class="mt-3 grid gap-3">
+              <template x-for="slot in (stats?.time_slots || [])" :key="slot.key">
+                <div>
+                  <div class="mb-1 flex items-baseline justify-between gap-3 text-sm">
+                    <span class="font-semibold" x-text="slotName(slot.key) + ' ' + slot.label"></span>
+                    <span class="tabular-nums text-[#6d6474]" x-text="slot.minutes + ' 分钟 · ' + slot.percent + '%'"></span>
+                  </div>
+                  <div class="h-2 overflow-hidden rounded-full bg-[#efeae4]">
+                    <div class="h-full rounded-full bg-[#500778]" :style="{ width: slot.percent + '%' }"></div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </div>
+        </article>
+
+        <article class="rounded-3xl border border-[#e5ddd3] bg-[#fffcf8] p-4 sm:p-5" x-show="stats">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex rounded-2xl bg-[#f3efe9] p-1" role="tablist" aria-label="统计视图">
+              <button type="button" class="min-h-10 rounded-xl px-3 text-sm font-semibold" :class="viewMode === 'list' ? 'bg-white text-[#500778]' : 'text-[#5c5364]'" :aria-selected="viewMode === 'list'" @click="setViewMode('list')">列表</button>
+              <button type="button" class="min-h-10 rounded-xl px-3 text-sm font-semibold" :class="viewMode === 'map' ? 'bg-white text-[#500778]' : 'text-[#5c5364]'" :aria-selected="viewMode === 'map'" @click="setViewMode('map')">地图</button>
+            </div>
+            <div x-show="viewMode === 'list'" class="flex flex-wrap gap-2">
+              <button type="button" class="min-h-10 rounded-xl px-3 text-sm font-semibold" :class="rankMode === 'library' ? 'bg-[#500778] text-white' : 'bg-[#f3efe9]'" @click="rankMode = 'library'">按图书馆</button>
+              <button type="button" class="min-h-10 rounded-xl px-3 text-sm font-semibold" :class="rankMode === 'desk' ? 'bg-[#500778] text-white' : 'bg-[#f3efe9]'" @click="rankMode = 'desk'">按自习室+桌号</button>
+              <button type="button" class="min-h-10 rounded-xl px-3 text-sm font-semibold" :class="sortMode === 'duration' ? 'bg-[#1b1030] text-white' : 'bg-[#f3efe9]'" @click="sortMode = 'duration'">按时长</button>
+              <button type="button" class="min-h-10 rounded-xl px-3 text-sm font-semibold" :class="sortMode === 'name' ? 'bg-[#1b1030] text-white' : 'bg-[#f3efe9]'" @click="sortMode = 'name'">按名称</button>
+            </div>
+          </div>
+
+          <div x-show="viewMode === 'list'" class="mt-4 grid gap-2">
+            <template x-for="row in rankedRows()" :key="rankKey(row)">
+              <div class="flex items-center justify-between gap-3 rounded-2xl border border-[#efeae4] px-3 py-3">
+                <div>
+                  <p class="font-semibold" x-text="rankMode === 'library' ? row.name : row.name + ' · ' + row.room"></p>
+                  <p x-show="rankMode === 'desk'" class="text-sm text-[#6d6474]" x-text="row.desk_number ? '桌 ' + row.desk_number : '未填桌号'"></p>
+                </div>
+                <div class="text-right">
+                  <p class="font-semibold tabular-nums" x-text="durationText(row.total_seconds)"></p>
+                  <p class="text-xs text-[#6d6474]" x-text="row.session_count + ' 次'"></p>
+                </div>
+              </div>
+            </template>
+            <p x-show="!rankedRows().length" class="text-sm text-[#6d6474]">这个月还没有已完成的自习。</p>
+          </div>
+
+          <div x-show="viewMode === 'map'" class="mt-4">
+            <div class="map-wrap overflow-hidden rounded-2xl border border-[#e5ddd3]">
+              <div id="study-map" role="region" aria-label="本月学习地点地图"></div>
+              <div class="map-card rounded-2xl border border-[#e5ddd3] bg-white/95 p-3 shadow-lg" x-show="selectedBubble">
+                <div class="flex items-start justify-between gap-3">
+                  <div>
+                    <p class="font-semibold" x-text="selectedBubble?.name"></p>
+                    <p class="text-xs text-[#6d6474]" x-text="selectedBubble?.postcode"></p>
+                  </div>
+                  <button type="button" class="min-h-11 px-2 text-sm font-semibold" @click="selectedBubble = null">关闭</button>
+                </div>
+                <p class="mt-1 text-sm" x-text="selectedBubble ? (selectedBubble.session_count + ' 次 · ' + durationText(selectedBubble.total_seconds)) : ''"></p>
+                <div class="mt-2 grid gap-2">
+                  <template x-for="room in (selectedBubble?.rooms || [])" :key="selectedBubble.name + room.room">
+                    <div class="rounded-xl bg-[#f7f3ee] px-3 py-2 text-sm">
+                      <p class="font-semibold" x-text="room.room + ' · ' + room.session_count + ' 次 · ' + durationText(room.total_seconds)"></p>
+                      <template x-for="desk in room.desks" :key="(desk.desk_number || 'none') + room.room">
+                        <p class="text-[#5c5364]" x-text="deskLine(desk)"></p>
+                      </template>
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+            <p class="mt-2 text-xs text-[#6d6474]">圆圈面积按总时长缩放。地图中心是 UCL 主校区。同一座图书馆的自习室合成一个气泡。</p>
+          </div>
+        </article>
+      </section>
+    </div>
+
+    <section class="rounded-3xl border border-[#e5ddd3] bg-[#fffcf8] p-4 sm:p-5">
+      <h2 class="text-lg font-semibold" x-text="monthTitle() + '的记录'"></h2>
+      <p class="mt-1 text-sm text-[#6d6474]">时间显示为伦敦时间。进行中的记录会计入列表，但时长要等签退之后才进入上面的统计。</p>
+      <div class="mt-4 grid gap-3">
+        <template x-for="(session, index) in monthSessions" :key="session.id">
+          <article class="rounded-2xl border border-[#efeae4] p-3">
+            <h3 x-show="dayChanged(index)" class="mb-2 text-xs font-semibold uppercase tracking-wide text-[#6d6474]" x-text="dayLabel(session.start_time)"></h3>
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p class="font-semibold" x-text="placeLine(session)"></p>
+                <p class="mt-1 text-sm text-[#6d6474]" x-text="rangeText(session)"></p>
+                <p class="mt-1 text-sm">
+                  <span class="rounded-full bg-[#f3efe9] px-2 py-0.5 text-xs font-semibold" x-text="statusLabel(session.status)"></span>
+                  <span x-show="session.status === 'COMPLETED'" class="ml-2 font-semibold tabular-nums" x-text="durationText(session.net_seconds)"></span>
+                  <span x-show="session.is_manual" class="ml-2 text-xs text-[#6d6474]">手动补卡</span>
+                </p>
+                <p x-show="session.note" class="mt-1 text-sm text-[#5c5364]" x-text="session.note"></p>
+              </div>
+              <div class="grid grid-cols-2 gap-2 sm:w-40">
+                <button type="button" class="min-h-11 rounded-xl border border-[#d9cfe0] text-sm font-semibold" @click="openEdit(session)">编辑</button>
+                <button type="button" class="min-h-11 rounded-xl border border-[#f0c3bd] text-sm font-semibold text-[#8a1c13]" @click="askDelete(session)">删除</button>
+              </div>
+            </div>
+          </article>
+        </template>
+        <p x-show="!loading && !monthSessions.length" class="text-sm text-[#6d6474]">这个月还没有记录。</p>
+      </div>
+    </section>
+  </main>
+
+  <div x-show="flash" x-text="flash" class="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#1b1030] px-4 py-2 text-sm text-white" role="status"></div>
+
+  <div x-show="pinOpen" class="fixed inset-0 z-[90] grid place-items-center bg-[#1d1426]/55 p-4" role="dialog" aria-modal="true" aria-labelledby="pin-title">
+    <form class="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl" @submit.prevent="verifyPin()">
+      <h2 id="pin-title" class="wordmark text-3xl">UCL Study</h2>
+      <p class="mt-2 text-sm text-[#6d6474]">输入访问 PIN。服务端没有设置 PIN 时，留空也可以进入。</p>
+      <label class="mt-4 grid gap-1 text-sm font-semibold">
+        PIN
+        <input x-ref="pinInput" class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base tracking-widest" type="password" inputmode="numeric" autocomplete="current-password" x-model="pinInput">
+      </label>
+      <p x-show="pinError" x-text="pinError" class="mt-2 text-sm text-[#8a1c13]"></p>
+      <div class="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" class="min-h-11 rounded-xl border border-[#d9cfe0] font-semibold" @click="pinOpen = false">取消</button>
+        <button type="submit" class="min-h-11 rounded-xl bg-[#500778] font-semibold text-white" :disabled="pinBusy">进入</button>
+      </div>
+    </form>
+  </div>
+
+  <div x-show="manualOpen" class="fixed inset-0 z-[80] flex items-end justify-center bg-[#1d1426]/50 p-3 sm:items-center" role="dialog" aria-modal="true" aria-labelledby="manual-title">
+    <form class="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-[#fffcf8] p-5 shadow-xl" @submit.prevent="submitManual()">
+      <div class="flex items-center justify-between gap-3">
+        <h2 id="manual-title" class="text-xl font-semibold">手动补卡</h2>
+        <button type="button" class="min-h-11 px-2 text-sm font-semibold" @click="manualOpen = false">关闭</button>
+      </div>
+      <div class="mt-4 grid gap-3">
+        <label class="grid gap-1 text-sm font-semibold">建筑
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" list="manual-buildings" x-model="manual.buildingName" required>
+          <datalist id="manual-buildings">
+            <template x-for="name in buildingNames()" :key="'m-' + name"><option :value="name"></option></template>
+          </datalist>
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">自习室
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" list="manual-rooms" x-model="manual.room" placeholder="留空则为 General Area">
+          <datalist id="manual-rooms">
+            <template x-for="loc in roomsFor(manual.buildingName)" :key="'mr-' + loc.id"><option :value="loc.room"></option></template>
+          </datalist>
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">桌号
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" x-model="manual.desk" maxlength="32">
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">
+          <span x-text="postcodeHint(manual)"></span>
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" x-model="manual.postcode" :placeholder="postcodePlaceholder(manual)" maxlength="16">
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">开始
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" type="datetime-local" x-model="manual.start" required>
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">结束
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" type="datetime-local" x-model="manual.end" required>
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">休息分钟数
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" type="number" min="0" step="1" x-model="manual.pauseMinutes">
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">备注
+          <textarea class="min-h-20 rounded-xl border border-[#e5ddd3] px-3 py-2 text-base font-medium" x-model="manual.note"></textarea>
+        </label>
+      </div>
+      <button type="submit" class="mt-4 min-h-12 w-full rounded-2xl bg-[#500778] font-semibold text-white" :disabled="busy">保存补卡</button>
+    </form>
+  </div>
+
+  <div x-show="editOpen" class="fixed inset-0 z-[80] flex items-end justify-center bg-[#1d1426]/50 p-3 sm:items-center" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+    <form class="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-[#fffcf8] p-5 shadow-xl" @submit.prevent="saveEdit()">
+      <div class="flex items-center justify-between gap-3">
+        <h2 id="edit-title" class="text-xl font-semibold">编辑记录</h2>
+        <button type="button" class="min-h-11 px-2 text-sm font-semibold" @click="editOpen = false">关闭</button>
+      </div>
+      <p class="mt-2 text-sm text-[#6d6474]" x-show="edit.status !== 'COMPLETED'">未签退的记录请用「签退」结束。在这里填写结束时间不会自动把状态改成已完成。</p>
+      <div class="mt-4 grid gap-3">
+        <label class="grid gap-1 text-sm font-semibold">地点
+          <select class="min-h-11 rounded-xl border border-[#e5ddd3] bg-white px-3 text-base font-medium" x-model.number="edit.locationId">
+            <template x-for="loc in locations" :key="'edit-' + loc.id">
+              <option :value="loc.id" x-text="loc.name + ' · ' + loc.room"></option>
+            </template>
+          </select>
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">桌号
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" x-model="edit.desk" maxlength="32">
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">开始
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" type="datetime-local" x-model="edit.start" required>
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">结束
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" type="datetime-local" x-model="edit.end">
+        </label>
+        <label class="grid gap-1 text-sm font-semibold">备注
+          <textarea class="min-h-20 rounded-xl border border-[#e5ddd3] px-3 py-2 text-base font-medium" x-model="edit.note"></textarea>
+        </label>
+        <fieldset class="grid gap-2 rounded-2xl border border-[#efeae4] p-3 text-sm">
+          <legend class="px-1 font-semibold">暂停</legend>
+          <p class="text-[#6d6474]" x-text="edit.pauseSummary"></p>
+          <label class="flex items-center gap-2"><input type="radio" value="keep" x-model="edit.pauseMode"> 不改暂停</label>
+          <label class="flex items-center gap-2"><input type="radio" value="clear" x-model="edit.pauseMode"> 一键清除暂停</label>
+          <label class="flex items-center gap-2"><input type="radio" value="minutes" x-model="edit.pauseMode"> 按分钟重置暂停</label>
+          <input class="min-h-11 rounded-xl border border-[#e5ddd3] px-3 text-base font-medium" type="number" min="0" step="1" x-model="edit.pauseMinutes" :disabled="edit.pauseMode !== 'minutes'">
+        </fieldset>
+      </div>
+      <div class="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" class="min-h-12 rounded-2xl border border-[#f0c3bd] font-semibold text-[#8a1c13]" @click="askDelete(editSource)">删除</button>
+        <button type="submit" class="min-h-12 rounded-2xl bg-[#500778] font-semibold text-white" :disabled="busy">保存</button>
+      </div>
+    </form>
+  </div>
+
+  <div x-show="pendingDelete" class="fixed inset-0 z-[90] grid place-items-center bg-[#1d1426]/55 p-4" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+    <div class="w-full max-w-sm rounded-3xl bg-white p-6 shadow-xl">
+      <h2 id="delete-title" class="text-xl font-semibold">删除这条记录？</h2>
+      <p class="mt-2 text-sm text-[#6d6474]" x-text="pendingDelete?.label"></p>
+      <p class="mt-2 text-sm">删除后不能恢复，月度统计也会去掉这段时长。</p>
+      <div class="mt-4 grid grid-cols-2 gap-2">
+        <button type="button" class="min-h-11 rounded-xl border border-[#d9cfe0] font-semibold" @click="pendingDelete = null">取消</button>
+        <button type="button" class="min-h-11 rounded-xl bg-[#8a1c13] font-semibold text-white" @click="confirmDelete()" :disabled="busy">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function detailMessage(data, fallback) {
+      const detail = data && data.detail;
+      if (typeof detail === "string") return detail;
+      if (Array.isArray(detail)) {
+        return detail.map((item) => item.msg || JSON.stringify(item)).join("；");
+      }
+      return fallback;
+    }
+
+    async function apiFetch(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      if (!headers.has("X-Access-Pin")) {
+        const pin = localStorage.getItem("ucl_access_pin");
+        if (pin) headers.set("X-Access-Pin", pin);
+      }
+      if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+      let response;
+      try {
+        response = await fetch(url, { ...options, headers });
+      } catch (error) {
+        const failure = new Error("无法连接服务器");
+        failure.status = 0;
+        throw failure;
+      }
+      if (response.status === 401) {
+        const failure = new Error("需要 PIN");
+        failure.status = 401;
+        throw failure;
+      }
+      if (!response.ok) {
+        let message = response.statusText || "请求失败";
+        try {
+          message = detailMessage(await response.json(), message);
+        } catch (error) {
+          /* The body was not JSON. */
+        }
+        const failure = new Error(message);
+        failure.status = response.status;
+        throw failure;
+      }
+      if (response.status === 204) return null;
+      if (options.responseType === "blob") return response.blob();
+      return response.json();
+    }
+
+    function londonParts(date) {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/London",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(date);
+      const get = (type) => parts.find((part) => part.type === type)?.value || "";
+      return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour"), minute: get("minute") };
+    }
+
+    function londonYearMonth(date = new Date()) {
+      const parts = londonParts(date);
+      return { year: Number(parts.year), month: Number(parts.month) };
+    }
+
+    function londonDayKey(iso) {
+      const parts = londonParts(new Date(iso));
+      return `${parts.year}-${parts.month}-${parts.day}`;
+    }
+
+    function toLondonInput(iso) {
+      if (!iso) return "";
+      const parts = londonParts(new Date(iso));
+      return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+    }
+
+    function formatWhen(iso) {
+      if (!iso) return "";
+      const date = new Date(iso);
+      const day = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/London",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }).format(date);
+      const time = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/London",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(date);
+      return `${day}, ${time}`;
+    }
+
+    function formatClock(totalSeconds) {
+      const seconds = Math.max(0, Math.floor(totalSeconds));
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor((seconds % 3600) / 60);
+      const remain = seconds % 60;
+      return [hours, minutes, remain].map((value) => String(value).padStart(2, "0")).join(":");
+    }
+
+    function formatDuration(totalSeconds) {
+      const seconds = Math.max(0, Math.round(totalSeconds));
+      const hours = Math.floor(seconds / 3600);
+      let minutes = Math.round((seconds % 3600) / 60);
+      if (minutes === 60) return `${hours + 1}h`;
+      if (hours && minutes) return `${hours}h ${minutes}m`;
+      if (hours) return `${hours}h`;
+      return `${minutes}m`;
+    }
+
+    function blankPlace() {
+      return { buildingName: "", room: "", desk: "", postcode: "", note: "" };
+    }
+
+    function studyApp() {
+      return {
+        loading: false,
+        monthLoading: false,
+        busy: false,
+        exporting: false,
+        pinBusy: false,
+        banner: "",
+        flash: "",
+        flashTimer: null,
+        pinOpen: false,
+        pinInput: "",
+        pinError: "",
+        manualOpen: false,
+        editOpen: false,
+        pendingDelete: null,
+        newRoomsOpen: false,
+        year: londonYearMonth().year,
+        month: londonYearMonth().month,
+        now: Date.now(),
+        viewMode: "list",
+        rankMode: "library",
+        sortMode: "duration",
+        locations: [],
+        spots: [],
+        activeSessions: [],
+        pausedSessions: [],
+        stats: null,
+        monthSessions: [],
+        checkoutTimes: {},
+        selectedBubble: null,
+        map: null,
+        bubbleLayer: null,
+        checkin: blankPlace(),
+        manual: { ...blankPlace(), start: "", end: "", pauseMinutes: 0 },
+        editSource: null,
+        edit: {
+          id: null,
+          status: "",
+          locationId: null,
+          desk: "",
+          start: "",
+          end: "",
+          note: "",
+          pauseMode: "keep",
+          pauseMinutes: 0,
+          pauseSummary: "",
+        },
+
+        init() {
+          this.now = Date.now();
+          this.clock = setInterval(() => { this.now = Date.now(); }, 1000);
+          this.onResize = () => {
+            if (this.viewMode === "map" && this.map) this.map.invalidateSize();
+          };
+          window.addEventListener("resize", this.onResize);
+          this.$watch("pinOpen", (open) => { if (open) this.$nextTick(() => this.$refs.pinInput?.focus()); });
+          this.boot();
+        },
+        destroy() {
+          clearInterval(this.clock);
+          window.removeEventListener("resize", this.onResize);
+        },
+        async boot() {
+          this.loading = true;
+          this.banner = "";
+          try {
+            await this.reloadAll();
+          } catch (error) {
+            this.banner = error.message || "加载失败";
+          } finally {
+            this.loading = false;
+          }
+        },
+        async reloadAll() {
+          let payload;
+          try {
+            payload = await Promise.all([
+              apiFetch("/api/locations"),
+              apiFetch("/api/sessions/recent-spots"),
+              apiFetch("/api/sessions?status=ACTIVE"),
+              apiFetch("/api/sessions?status=PAUSED"),
+              apiFetch(`/api/stats/monthly?year=${this.year}&month=${this.month}`),
+              apiFetch(`/api/sessions?year=${this.year}&month=${this.month}`),
+            ]);
+          } catch (error) {
+            if (error.status === 401) {
+              this.pinOpen = true;
+              return;
+            }
+            throw error;
+          }
+          const [locations, spots, activeSessions, pausedSessions, stats, monthSessions] = payload;
+          this.locations = locations;
+          this.spots = spots;
+          this.activeSessions = activeSessions;
+          this.pausedSessions = pausedSessions;
+          this.stats = stats;
+          this.monthSessions = monthSessions;
+          for (const session of [...activeSessions, ...pausedSessions]) {
+            if (this.checkoutTimes[session.id] === undefined) this.checkoutTimes[session.id] = "";
+          }
+          this.syncMap();
+        },
+        async reloadMonth() {
+          this.monthLoading = true;
+          this.banner = "";
+          try {
+            const [stats, monthSessions] = await Promise.all([
+              apiFetch(`/api/stats/monthly?year=${this.year}&month=${this.month}`),
+              apiFetch(`/api/sessions?year=${this.year}&month=${this.month}`),
+            ]);
+            this.stats = stats;
+            this.monthSessions = monthSessions;
+            this.selectedBubble = null;
+            this.syncMap();
+          } catch (error) {
+            if (error.status === 401) this.pinOpen = true;
+            else this.banner = error.message;
+          } finally {
+            this.monthLoading = false;
+          }
+        },
+        setFlash(message) {
+          this.flash = message;
+          clearTimeout(this.flashTimer);
+          this.flashTimer = setTimeout(() => { this.flash = ""; }, 2800);
+        },
+        async exportFile(path, filename) {
+          if (this.exporting) return;
+          this.exporting = true;
+          this.banner = "";
+          try {
+            const blob = await apiFetch(path, { responseType: "blob" });
+            const objectUrl = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = objectUrl;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(objectUrl);
+            this.setFlash(filename.endsWith(".json") ? "已导出 JSON" : "已导出 CSV");
+          } catch (error) {
+            if (error.status === 401) this.pinOpen = true;
+            else this.banner = error.message || "导出失败";
+          } finally {
+            this.exporting = false;
+          }
+        },
+        async verifyPin() {
+          this.pinBusy = true;
+          this.pinError = "";
+          const pin = this.pinInput.trim();
+          try {
+            await apiFetch("/api/auth/verify", {
+              method: "POST",
+              headers: { "X-Access-Pin": pin },
+            });
+            localStorage.setItem("ucl_access_pin", pin);
+            this.pinOpen = false;
+            this.pinInput = "";
+            await this.reloadAll();
+          } catch (error) {
+            this.pinError = error.status === 401 ? "PIN 不正确" : error.message;
+          } finally {
+            this.pinBusy = false;
+          }
+        },
+        logout() {
+          localStorage.removeItem("ucl_access_pin");
+          this.locations = [];
+          this.spots = [];
+          this.activeSessions = [];
+          this.pausedSessions = [];
+          this.stats = null;
+          this.monthSessions = [];
+          this.selectedBubble = null;
+          this.pinError = "";
+          this.pinOpen = true;
+        },
+        openSessions() {
+          return [...this.activeSessions, ...this.pausedSessions].sort((a, b) => {
+            const delta = new Date(b.start_time) - new Date(a.start_time);
+            return delta || b.id - a.id;
+          });
+        },
+        currentSession() {
+          return this.openSessions()[0] || null;
+        },
+        warningSessions() {
+          const open = this.openSessions();
+          const current = open[0];
+          if (!current) return [];
+          const today = londonDayKey(new Date().toISOString());
+          return open.filter((session) => session.id !== current.id || londonDayKey(session.start_time) < today);
+        },
+        warningSummary() {
+          if (this.openSessions().length > 1) {
+            return `有 ${this.openSessions().length} 条自习还没结束。较早的记录可以在这里补上签退时间。`;
+          }
+          return "这条自习开始于今天之前，还没有签退。补上结束时间后，时长才会计入月度统计。";
+        },
+        elapsed(session) {
+          const now = this.now;
+          const start = new Date(session.start_time).getTime();
+          const ranges = [];
+          let latestOpen = null;
+          for (const log of session.pause_logs || []) {
+            const pauseStart = new Date(log.pause_start).getTime();
+            if (log.pause_end) {
+              ranges.push([pauseStart, new Date(log.pause_end).getTime()]);
+            } else {
+              ranges.push([pauseStart, now]);
+              if (latestOpen === null || pauseStart > latestOpen) latestOpen = pauseStart;
+            }
+          }
+          const clipped = ranges
+            .map(([from, to]) => [Math.max(from, start), Math.min(to, now)])
+            .filter(([from, to]) => to > from)
+            .sort((a, b) => a[0] - b[0]);
+          const merged = [];
+          for (const range of clipped) {
+            if (!merged.length || range[0] > merged[merged.length - 1][1]) merged.push([...range]);
+            else merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], range[1]);
+          }
+          const paused = merged.reduce((sum, [from, to]) => sum + (to - from), 0);
+          const pauseSeconds = latestOpen === null ? 0 : Math.max(0, Math.floor((now - latestOpen) / 1000));
+          return {
+            netSeconds: Math.max(0, Math.floor((now - start - paused) / 1000)),
+            pauseSeconds,
+            longPause: pauseSeconds >= 1800,
+          };
+        },
+        clockText() {
+          const session = this.currentSession();
+          if (!session) return "00:00:00";
+          return formatClock(this.elapsed(session).netSeconds);
+        },
+        pauseText() {
+          const session = this.currentSession();
+          if (!session || session.status !== "PAUSED") return "";
+          const { pauseSeconds, longPause } = this.elapsed(session);
+          const text = `已暂停 ${formatClock(pauseSeconds)}`;
+          return longPause ? `${text} · 超过 30 分钟` : text;
+        },
+        placeLine(session) {
+          if (!session) return "";
+          const location = session.location;
+          const name = location?.name || session.location_name || "未命名地点";
+          const room = location?.room || session.room || "";
+          const desk = session.desk_number ? `桌 ${session.desk_number}` : "";
+          return [name, room, desk].filter(Boolean).join(" · ");
+        },
+        statusLabel(value) {
+          return { ACTIVE: "进行中", PAUSED: "已暂停", COMPLETED: "已完成" }[value] || value;
+        },
+        durationText(seconds) { return formatDuration(seconds || 0); },
+        hoursNumber(seconds) { return (Number(seconds || 0) / 3600).toFixed(1); },
+        minutesText(value) {
+          const number = Number(value || 0);
+          const rounded = Math.round(number * 10) / 10;
+          return `${rounded} 分钟`;
+        },
+        formatWhen,
+        monthValue() {
+          return `${this.year}-${String(this.month).padStart(2, "0")}`;
+        },
+        monthTitle() { return `${this.year}年${this.month}月`; },
+        shiftMonth(delta) {
+          const cursor = new Date(Date.UTC(this.year, this.month - 1 + delta, 1));
+          this.year = cursor.getUTCFullYear();
+          this.month = cursor.getUTCMonth() + 1;
+          this.reloadMonth();
+        },
+        setMonth(value) {
+          if (!value) return;
+          const [year, month] = value.split("-").map(Number);
+          if (!year || !month) return;
+          this.year = year;
+          this.month = month;
+          this.reloadMonth();
+        },
+        momText() {
+          const mom = this.stats?.mom_comparison;
+          if (!mom) return "";
+          if (!mom.diff_hours && mom.percent_change == null) return "与上月持平";
+          if (!mom.diff_hours && mom.percent_change === 0) return "与上月持平";
+          const diff = `${mom.diff_hours > 0 ? "+" : ""}${mom.diff_hours}h`;
+          const arrow = mom.diff_hours > 0 ? "↑" : mom.diff_hours < 0 ? "↓" : "→";
+          if (mom.percent_change == null) return `${arrow} ${diff}（上月为 0）`;
+          const percent = `${mom.percent_change > 0 ? "+" : ""}${mom.percent_change}%`;
+          return `${arrow} ${diff} · ${percent}`;
+        },
+        momClass() {
+          const diff = this.stats?.mom_comparison?.diff_hours || 0;
+          if (diff > 0) return "text-[#0f7a4a] bg-[#e5f6ee]";
+          if (diff < 0) return "text-[#b42318] bg-[#fde8e6]";
+          return "text-[#5c5364] bg-[#f3efe9]";
+        },
+        slotName(key) {
+          return { "08-12": "上午", "12-18": "下午", "18-22": "晚间", "22-08": "深夜" }[key] || "";
+        },
+        rankedRows() {
+          if (!this.stats) return [];
+          const source = this.rankMode === "library" ? this.stats.rankings.by_library : this.stats.rankings.by_room_desk;
+          const rows = [...source];
+          const label = (row) => this.rankMode === "library"
+            ? row.name
+            : `${row.name} ${row.room} ${row.desk_number || ""}`;
+          rows.sort((a, b) => {
+            if (this.sortMode === "name") {
+              return label(a).localeCompare(label(b), "en", { sensitivity: "base" });
+            }
+            return b.total_seconds - a.total_seconds || label(a).localeCompare(label(b), "en", { sensitivity: "base" });
+          });
+          return rows;
+        },
+        rankKey(row) {
+          return this.rankMode === "library"
+            ? row.name
+            : `${row.name}|${row.room}|${row.desk_number || ""}`;
+        },
+        buildingNames() {
+          const names = [];
+          const seen = new Set();
+          for (const loc of this.locations) {
+            const key = loc.name.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            names.push(loc.name);
+          }
+          return names;
+        },
+        roomsFor(name) {
+          const key = (name || "").trim().toLowerCase();
+          if (!key) return [];
+          return this.locations.filter((loc) => loc.name.toLowerCase() === key);
+        },
+        buildingKnown(name) { return this.roomsFor(name).length > 0; },
+        postcodeHint(form) {
+          const name = form.buildingName.trim();
+          if (!name) return "邮编";
+          if (this.buildingKnown(name)) return "邮编（可选，留空自动继承该图书馆坐标）";
+          return "英国邮编（新地点必填）";
+        },
+        postcodePlaceholder(form) {
+          const known = this.roomsFor(form.buildingName)[0];
+          return known ? `留空继承 ${known.postcode}` : "例如 WC1E 6BT";
+        },
+        buildPlace(form) {
+          const name = form.buildingName.trim();
+          if (!name) throw new Error("请填写建筑名称");
+          const roomInput = form.room.trim();
+          const roomForMatch = roomInput || "General Area";
+          const exact = this.locations.find((loc) =>
+            loc.name.toLowerCase() === name.toLowerCase()
+            && loc.room.toLowerCase() === roomForMatch.toLowerCase()
+          );
+          if (exact) return { location_id: exact.id };
+          if (!this.buildingKnown(name) && !form.postcode.trim()) {
+            throw new Error("新建筑需要填写英国邮编");
+          }
+          const body = { name };
+          if (roomInput) body.room = roomInput;
+          if (form.postcode.trim()) body.postcode = form.postcode.trim();
+          return body;
+        },
+        formBody(form) {
+          const body = this.buildPlace(form);
+          if (form.desk.trim()) body.desk_number = form.desk.trim();
+          if (form.note.trim()) body.note = form.note.trim();
+          return body;
+        },
+        async submitCheckin(extra) {
+          if (this.busy) return;
+          this.busy = true;
+          this.banner = "";
+          try {
+            const body = extra || this.formBody(this.checkin);
+            const result = await apiFetch("/api/checkin", { method: "POST", body: JSON.stringify(body) });
+            const leftover = result?.unclosed_sessions?.length || 0;
+            this.setFlash(leftover ? `已开始计时，还有 ${leftover} 条未签退` : "已开始计时");
+            await this.reloadAll();
+          } catch (error) {
+            if (error.status !== 401) this.banner = error.message;
+          } finally {
+            this.busy = false;
+          }
+        },
+        quickCheckin(spot) {
+          const body = { location_id: spot.location_id };
+          if (spot.desk_number) body.desk_number = spot.desk_number;
+          return this.submitCheckin(body);
+        },
+        async submitManual() {
+          if (this.busy) return;
+          this.busy = true;
+          this.banner = "";
+          try {
+            const pauseMinutes = Number(this.manual.pauseMinutes || 0);
+            if (!Number.isInteger(pauseMinutes) || pauseMinutes < 0) throw new Error("休息分钟数需要是非负整数");
+            if (!this.manual.start || !this.manual.end) throw new Error("请填写开始和结束时间");
+            if (this.manual.end <= this.manual.start) throw new Error("结束时间需要晚于开始时间");
+            const body = {
+              ...this.buildPlace(this.manual),
+              start_time: this.manual.start,
+              end_time: this.manual.end,
+              pause_minutes: pauseMinutes,
+            };
+            if (this.manual.desk.trim()) body.desk_number = this.manual.desk.trim();
+            if (this.manual.note.trim()) body.note = this.manual.note.trim();
+            await apiFetch("/api/sessions/manual", { method: "POST", body: JSON.stringify(body) });
+            this.manualOpen = false;
+            this.manual = { ...blankPlace(), start: "", end: "", pauseMinutes: 0 };
+            this.setFlash("已补上这段自习");
+            await this.reloadAll();
+          } catch (error) {
+            if (error.status !== 401) this.banner = error.message;
+          } finally {
+            this.busy = false;
+          }
+        },
+        async pauseOrResume() {
+          const session = this.currentSession();
+          if (!session || this.busy) return;
+          const action = session.status === "PAUSED" ? "resume" : "pause";
+          this.busy = true;
+          this.banner = "";
+          try {
+            await apiFetch(`/api/sessions/${session.id}/${action}`, { method: "POST" });
+            this.setFlash(action === "pause" ? "已暂停" : "已继续");
+            await this.reloadAll();
+          } catch (error) {
+            if (error.status !== 401) this.banner = error.message;
+          } finally {
+            this.busy = false;
+          }
+        },
+        async checkout(session, endValue) {
+          if (!session || this.busy) return;
+          this.busy = true;
+          this.banner = "";
+          try {
+            const body = endValue ? { end_time: endValue } : {};
+            await apiFetch(`/api/sessions/${session.id}/checkout`, { method: "POST", body: JSON.stringify(body) });
+            this.setFlash("已签退");
+            await this.reloadAll();
+          } catch (error) {
+            if (error.status !== 401) this.banner = error.message;
+          } finally {
+            this.busy = false;
+          }
+        },
+        openEdit(session) {
+          if (!session) return;
+          const closed = (session.pause_logs || []).reduce((sum, log) => sum + (log.pause_seconds || 0), 0);
+          const count = (session.pause_logs || []).length;
+          this.editSource = session;
+          this.edit = {
+            id: session.id,
+            status: session.status,
+            locationId: session.location_id,
+            desk: session.desk_number || "",
+            start: toLondonInput(session.start_time),
+            end: session.end_time ? toLondonInput(session.end_time) : "",
+            note: session.note || "",
+            pauseMode: "keep",
+            pauseMinutes: 0,
+            pauseSummary: count ? `${count} 段暂停，已闭合 ${formatDuration(closed)}` : "没有暂停记录",
+          };
+          this.editOpen = true;
+        },
+        async saveEdit() {
+          if (!this.edit.id || this.busy) return;
+          if (this.edit.pauseMode === "minutes" && !this.edit.end) {
+            this.banner = "按分钟重置暂停需要填写结束时间";
+            return;
+          }
+          if (this.edit.status === "COMPLETED" && !this.edit.end) {
+            this.banner = "已完成的记录需要保留结束时间";
+            return;
+          }
+          const body = {
+            location_id: Number(this.edit.locationId),
+            desk_number: this.edit.desk,
+            start_time: this.edit.start,
+            end_time: this.edit.end || null,
+            note: this.edit.note,
+          };
+          if (this.edit.pauseMode === "clear") body.clear_pauses = true;
+          if (this.edit.pauseMode === "minutes") body.pause_minutes = Number(this.edit.pauseMinutes || 0);
+          this.busy = true;
+          this.banner = "";
+          try {
+            await apiFetch(`/api/sessions/${this.edit.id}`, { method: "PUT", body: JSON.stringify(body) });
+            this.editOpen = false;
+            this.setFlash("已保存");
+            await this.reloadAll();
+          } catch (error) {
+            if (error.status !== 401) this.banner = error.message;
+          } finally {
+            this.busy = false;
+          }
+        },
+        askDelete(session) {
+          if (!session) return;
+          this.pendingDelete = { id: session.id, label: this.placeLine(session) };
+        },
+        async confirmDelete() {
+          if (!this.pendingDelete || this.busy) return;
+          this.busy = true;
+          this.banner = "";
+          try {
+            await apiFetch(`/api/sessions/${this.pendingDelete.id}`, { method: "DELETE" });
+            this.pendingDelete = null;
+            this.editOpen = false;
+            this.setFlash("已删除");
+            await this.reloadAll();
+          } catch (error) {
+            if (error.status !== 401) this.banner = error.message;
+          } finally {
+            this.busy = false;
+          }
+        },
+        dayChanged(index) {
+          if (index === 0) return true;
+          return londonDayKey(this.monthSessions[index].start_time) !== londonDayKey(this.monthSessions[index - 1].start_time);
+        },
+        dayLabel(iso) { return formatWhen(iso).split(",")[0]; },
+        rangeText(session) {
+          const start = formatWhen(session.start_time);
+          if (!session.end_time) return `${start} — 未结束`;
+          if (londonDayKey(session.start_time) === londonDayKey(session.end_time)) {
+            const end = new Intl.DateTimeFormat("en-GB", {
+              timeZone: "Europe/London",
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }).format(new Date(session.end_time));
+            return `${start} – ${end}`;
+          }
+          return `${start} – ${formatWhen(session.end_time)}`;
+        },
+        setViewMode(mode) {
+          this.viewMode = mode;
+          if (mode === "map") {
+            this.$nextTick(() => {
+              this.ensureMap();
+              if (this.map) this.map.invalidateSize();
+              this.drawBubbles();
+            });
+          }
+        },
+        syncMap() {
+          if (this.viewMode !== "map") return;
+          this.$nextTick(() => {
+            this.ensureMap();
+            if (this.map) this.map.invalidateSize();
+            this.drawBubbles();
+          });
+        },
+        ensureMap() {
+          if (this.map || typeof L === "undefined") return;
+          const node = document.getElementById("study-map");
+          if (!node) return;
+          this.map = L.map(node, { zoomControl: true }).setView([51.5246, -0.1340], 15);
+          L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            attribution: "&copy; OpenStreetMap",
+            maxZoom: 19,
+          }).addTo(this.map);
+          this.bubbleLayer = L.layerGroup().addTo(this.map);
+        },
+        drawBubbles() {
+          if (!this.bubbleLayer) return;
+          this.bubbleLayer.clearLayers();
+          const bubbles = this.stats?.map_bubbles || [];
+          if (this.selectedBubble) {
+            this.selectedBubble = bubbles.find((item) => item.name === this.selectedBubble.name) || null;
+          }
+          for (const bubble of bubbles) {
+            if (!Number.isFinite(bubble.lat) || !Number.isFinite(bubble.lng)) continue;
+            const radius = Math.max(8, Math.min(42, 6 + Math.sqrt(bubble.total_hours) * 5));
+            const marker = L.circleMarker([bubble.lat, bubble.lng], {
+              radius,
+              color: "#500778",
+              weight: this.selectedBubble?.name === bubble.name ? 4 : 2,
+              fillColor: "#500778",
+              fillOpacity: 0.55,
+            });
+            marker.on("click", () => {
+              this.selectedBubble = bubble;
+              this.bubbleLayer.eachLayer((layer) => layer.setStyle({ weight: layer === marker ? 4 : 2 }));
+            });
+            marker.addTo(this.bubbleLayer);
+          }
+        },
+        deskLine(desk) {
+          const label = desk.desk_number ? `桌 ${desk.desk_number}` : "未填桌号";
+          return `${label} · ${desk.session_count} 次 · ${formatDuration(desk.total_seconds)}`;
+        },
+      };
+    }
+  </script>
+</body>
+</html>
